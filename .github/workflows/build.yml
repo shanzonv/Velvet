@@ -67,6 +67,19 @@ jobs:
         run: |
           flutter pub get
           flutter build apk --release --build-number=${{ github.run_number }}
+      - name: Show what is inside the APK (for debugging)
+        if: always()
+        working-directory: build_app
+        run: |
+          echo "=== MainActivity files ==="
+          find android/app/src/main -name 'MainActivity.*' -print -exec cat {} \;
+          AAPT=$(find "$ANDROID_HOME" "$ANDROID_SDK_ROOT" -name aapt2 2>/dev/null | head -1)
+          echo "aapt2: $AAPT"
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          echo "=== permissions ==="
+          "$AAPT" dump permissions "$APK" | head -30
+          echo "=== services / receivers / activities ==="
+          "$AAPT" dump xmltree --file AndroidManifest.xml "$APK" | grep -E -A4 "E: (service|receiver|activity)" | grep -E "E: |android:name|foregroundServiceType|exported" | head -60
       - name: Publish APK as a release
         uses: softprops/action-gh-release@v2
         with:
