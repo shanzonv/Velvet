@@ -16,6 +16,12 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+final List<String> errLog = [];
+void logErr(Object e) {
+  errLog.add('${DateTime.now().toIso8601String().substring(11, 19)}  $e');
+  if (errLog.length > 40) errLog.removeAt(0);
+}
+
 /* ================= strings ================= */
 
 const L = <String, Map<String, String>>{
@@ -50,6 +56,7 @@ const L = <String, Map<String, String>>{
     'fx_note': 'Speed/pitch support can vary by phone.', 'notif': 'Allow notifications to see song controls.',
     'notif_set': 'Notification settings (open if the music card does not show)',
     'set_resume': 'Remember the last song and position (continue after the app closes)',
+    'diag': 'Diagnostics (to send to the developer)', 'copy_all': 'Copy all',
   },
   'bn': {
     'songs': 'গান', 'playlists': 'প্লেলিস্ট', 'favs': 'প্রিয়', 'recent': 'সাম্প্রতিক', 'dev': 'ডেভেলপার',
@@ -82,6 +89,7 @@ const L = <String, Map<String, String>>{
     'fx_note': 'স্পিড/পিচের সমর্থন ফোন অনুযায়ী আলাদা হতে পারে।', 'notif': 'গানের কন্ট্রোল দেখতে নোটিফিকেশনের অনুমতি দিন।',
     'notif_set': 'নোটিফিকেশন সেটিংস (মিউজিক কার্ড না এলে এখানে দেখুন)',
     'set_resume': 'শেষ গান ও জায়গা মনে রাখো (app বন্ধ হলেও আবার ঢুকলে সেখান থেকে চালানো যাবে)',
+    'diag': 'ডায়াগনস্টিক (ডেভেলপারকে পাঠানোর জন্য)', 'copy_all': 'সব কপি করুন',
   },
 };
 String t(String k) => L[app.lang]?[k] ?? k;
@@ -281,6 +289,7 @@ class S extends ChangeNotifier {
     player.playingStream.listen((on) {
       if (!on) saveResume();
     });
+    player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) => logErr('player: $e'));
     resumeT = Timer.periodic(const Duration(seconds: 5), (_) {
       if (player.playing) saveResume();
     });
@@ -687,7 +696,11 @@ class S extends ChangeNotifier {
     try {
       if (!await Permission.notification.isGranted) await Permission.notification.request();
     } catch (_) {}
-    await setQueue(ids, i);
+    try {
+      await setQueue(ids, i);
+    } catch (e) {
+      logErr('play: $e');
+    }
   }
 
   void saveResume() {
@@ -824,17 +837,29 @@ final app = S();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await app.loadPrefs();
-  await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.velvet.channel.audio',
-    androidNotificationChannelName: 'Velvet',
-    androidNotificationOngoing: true,
-    androidNotificationIcon: 'drawable/ic_notification',
-    artDownscaleWidth: 400,
-    artDownscaleHeight: 400,
-    notificationColor: Color(app.accent),
-  );
-  await app.load();
+  FlutterError.onError = (d) => logErr(d.exceptionAsString());
+  ui.PlatformDispatcher.instance.onError = (e, st) {
+    logErr('$e');
+    return true;
+  };
+  try {
+    await app.loadPrefs();
+    await JustAudioBackground.init(
+      androidNotificationChannelId: 'com.velvet.channel.audio',
+      androidNotificationChannelName: 'Velvet',
+      androidNotificationOngoing: true,
+      artDownscaleWidth: 400,
+      artDownscaleHeight: 400,
+      notificationColor: Color(app.accent),
+    );
+  } catch (e) {
+    logErr('init: $e');
+  }
+  try {
+    await app.load();
+  } catch (e) {
+    logErr('load: $e');
+  }
   runApp(const VelvetApp());
 }
 
@@ -1982,6 +2007,55 @@ class DevPage extends StatelessWidget {
   }
 }
 
+/* ================= diagnostics ================= */
+
+class DiagPage extends StatefulWidget {
+  const DiagPage({super.key});
+  @override
+  State<DiagPage> createState() => _DiagState();
+}
+
+class _DiagState extends State<DiagPage> {
+  String perm = '...';
+  @override
+  void initState() {
+    super.initState();
+    Permission.notification.status.then((v) {
+      if (mounted) setState(() => perm = v.name);
+    }).catchError((_) {
+      if (mounted) setState(() => perm = 'error');
+    });
+  }
+
+  String report() {
+    final ps = app.player.processingState.name;
+    return 'notification permission: $perm\n'
+        'player: $ps, playing=${app.player.playing}\n'
+        'queue: ${app.queue.length}, songs: ${app.songs.length}\n'
+        'font: ${app.font}, style: ${app.style}\n'
+        'errors (${errLog.length}):\n${errLog.isEmpty ? '-' : errLog.join('\n')}';
+  }
+
+  @override
+  Widget build(BuildContext c) => Scaffold(
+        appBar: appBar(c, Text(t('diag'))),
+        body: ListView(padding: const EdgeInsets.all(16), children: [
+          SelectableText(report(), style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: report()));
+              snack(c, t('copied'));
+            },
+            icon: const Icon(Icons.copy_rounded),
+            label: Text(t('copy_all')),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(onPressed: () => setState(() {}), icon: const Icon(Icons.refresh), label: const Text('Refresh')),
+        ]),
+      );
+}
+
 /* ================= settings ================= */
 
 class FontSection extends StatefulWidget {
@@ -2085,6 +2159,7 @@ class SettingsPage extends StatelessWidget {
             SwitchListTile(title: Text(t('set_resume')), value: app.resume, onChanged: (v) => app.pref(res: v)),
             ListTile(leading: const Icon(Icons.volume_up_outlined), title: Text(t('vol')), onTap: () => volSheet(c)),
             ListTile(leading: const Icon(Icons.notifications_outlined), title: Text(t('notif_set')), onTap: () => openAppSettings()),
+            ListTile(leading: const Icon(Icons.bug_report_outlined), title: Text(t('diag')), onTap: () => Navigator.push(c, MaterialPageRoute(builder: (_) => const DiagPage()))),
             ListTile(
               leading: const Icon(Icons.graphic_eq),
               title: Text(t('fx')),
