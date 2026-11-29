@@ -2017,14 +2017,29 @@ class DiagPage extends StatefulWidget {
 
 class _DiagState extends State<DiagPage> {
   String perm = '...';
+  String logs = '...';
   @override
   void initState() {
     super.initState();
-    Permission.notification.status.then((v) {
-      if (mounted) setState(() => perm = v.name);
-    }).catchError((_) {
-      if (mounted) setState(() => perm = 'error');
-    });
+    refresh();
+  }
+
+  Future<void> refresh() async {
+    try {
+      final v = await Permission.notification.status;
+      perm = v.name;
+    } catch (_) {
+      perm = 'error';
+    }
+    try {
+      final r = await Process.run('logcat', ['-d', '-v', 'brief', '-t', '4000', '*:W']);
+      final lines = r.stdout.toString().split('\n').where((l) => l.trim().isNotEmpty).map((l) => l.length > 230 ? l.substring(0, 230) : l).toList();
+      final tail = lines.length > 60 ? lines.sublist(lines.length - 60) : lines;
+      logs = tail.isEmpty ? '(empty)' : tail.join('\n');
+    } catch (e) {
+      logs = 'logcat error: $e';
+    }
+    if (mounted) setState(() {});
   }
 
   String report() {
@@ -2033,14 +2048,15 @@ class _DiagState extends State<DiagPage> {
         'player: $ps, playing=${app.player.playing}\n'
         'queue: ${app.queue.length}, songs: ${app.songs.length}\n'
         'font: ${app.font}, style: ${app.style}\n'
-        'errors (${errLog.length}):\n${errLog.isEmpty ? '-' : errLog.join('\n')}';
+        'errors (${errLog.length}):\n${errLog.isEmpty ? '-' : errLog.join('\n')}\n\n'
+        'native log (warnings and errors):\n$logs';
   }
 
   @override
   Widget build(BuildContext c) => Scaffold(
         appBar: appBar(c, Text(t('diag'))),
         body: ListView(padding: const EdgeInsets.all(16), children: [
-          SelectableText(report(), style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+          SelectableText(report(), style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
           const SizedBox(height: 16),
           FilledButton.icon(
             onPressed: () async {
@@ -2051,7 +2067,7 @@ class _DiagState extends State<DiagPage> {
             label: Text(t('copy_all')),
           ),
           const SizedBox(height: 8),
-          OutlinedButton.icon(onPressed: () => setState(() {}), icon: const Icon(Icons.refresh), label: const Text('Refresh')),
+          OutlinedButton.icon(onPressed: refresh, icon: const Icon(Icons.refresh), label: const Text('Refresh')),
         ]),
       );
 }
