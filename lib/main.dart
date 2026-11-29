@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 import 'dart:ui' as ui;
 import 'package:audio_metadata_reader/audio_metadata_reader.dart' show readMetadata;
 import 'package:file_picker/file_picker.dart';
@@ -56,7 +57,7 @@ const L = <String, Map<String, String>>{
     'fx_note': 'Speed/pitch support can vary by phone.', 'notif': 'Allow notifications to see song controls.',
     'notif_set': 'Notification settings (open if the music card does not show)',
     'set_resume': 'Remember the last song and position (continue after the app closes)',
-    'diag': 'Diagnostics (to send to the developer)', 'copy_all': 'Copy all',
+    'diag': 'Diagnostics (to send to the developer)', 'copy_all': 'Copy all', 'play_all': 'Play all', 'shuffle': 'Shuffle',
   },
   'bn': {
     'songs': 'গান', 'playlists': 'প্লেলিস্ট', 'favs': 'প্রিয়', 'recent': 'সাম্প্রতিক', 'dev': 'ডেভেলপার',
@@ -89,7 +90,7 @@ const L = <String, Map<String, String>>{
     'fx_note': 'স্পিড/পিচের সমর্থন ফোন অনুযায়ী আলাদা হতে পারে।', 'notif': 'গানের কন্ট্রোল দেখতে নোটিফিকেশনের অনুমতি দিন।',
     'notif_set': 'নোটিফিকেশন সেটিংস (মিউজিক কার্ড না এলে এখানে দেখুন)',
     'set_resume': 'শেষ গান ও জায়গা মনে রাখো (app বন্ধ হলেও আবার ঢুকলে সেখান থেকে চালানো যাবে)',
-    'diag': 'ডায়াগনস্টিক (ডেভেলপারকে পাঠানোর জন্য)', 'copy_all': 'সব কপি করুন',
+    'diag': 'ডায়াগনস্টিক (ডেভেলপারকে পাঠানোর জন্য)', 'copy_all': 'সব কপি করুন', 'play_all': 'সব চালান', 'shuffle': 'শাফল',
   },
 };
 String t(String k) => L[app.lang]?[k] ?? k;
@@ -703,6 +704,21 @@ class S extends ChangeNotifier {
     }
   }
 
+  Future<void> shufflePlay(List<String> ids) async {
+    if (ids.isEmpty) return;
+    try {
+      if (!await Permission.notification.isGranted) await Permission.notification.request();
+    } catch (_) {}
+    try {
+      await setQueue(ids, Random().nextInt(ids.length), play: false);
+      await player.setShuffleModeEnabled(true);
+      await player.shuffle();
+      player.play();
+    } catch (e) {
+      logErr('shuffle: $e');
+    }
+  }
+
   void saveResume() {
     if (!resume || queue.isEmpty) return;
     final i = player.currentIndex;
@@ -848,6 +864,7 @@ Future<void> main() async {
       androidNotificationChannelId: 'com.velvet.channel.audio',
       androidNotificationChannelName: 'Velvet',
       androidNotificationOngoing: true,
+      androidNotificationIcon: 'drawable/ic_notification',
       artDownscaleWidth: 400,
       artDownscaleHeight: 400,
       notificationColor: Color(app.accent),
@@ -1373,6 +1390,18 @@ void customColor(BuildContext c) {
 
 /* ================= lists ================= */
 
+Widget playRow(BuildContext c, List<String> ids) {
+  if (ids.isEmpty) return const SizedBox.shrink();
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+    child: Row(children: [
+      Expanded(child: FilledButton.icon(onPressed: () => app.playList(ids, 0), icon: const Icon(Icons.play_arrow), label: Text(t('play_all')))),
+      const SizedBox(width: 8),
+      Expanded(child: FilledButton.tonalIcon(onPressed: () => app.shufflePlay(ids), icon: const Icon(Icons.shuffle), label: Text(t('shuffle')))),
+    ]),
+  );
+}
+
 class SongTile extends StatelessWidget {
   final String id;
   final int index;
@@ -1502,7 +1531,7 @@ class PlPage extends StatelessWidget {
           appBar: appBar(c, Text(pl.name), actions: [
             IconButton(icon: const Icon(Icons.play_arrow), onPressed: () { if (pl.ids.isNotEmpty) app.playList(pl.ids, 0); }),
           ]),
-          body: SongList(ids: pl.ids, k: pl.id, reorder: true, pl: pl),
+          body: Column(children: [playRow(c, pl.ids), Expanded(child: SongList(ids: pl.ids, k: pl.id, reorder: true, pl: pl))]),
         ),
       );
 }
@@ -2277,11 +2306,12 @@ class _HomeState extends State<Home> {
           final pages = <Widget>[
             Column(children: [
               searchBox(c, (v) => setState(() => q = v)),
+              if (q.isEmpty) playRow(c, app.lib),
               Expanded(child: SongList(ids: app.lib, k: 'lib', q: q, reorder: true)),
             ]),
             const PlaylistsView(),
-            SongList(ids: favIds, k: 'fav'),
-            SongList(ids: app.recent, k: 'recent'),
+            Column(children: [playRow(c, favIds), Expanded(child: SongList(ids: favIds, k: 'fav'))]),
+            Column(children: [playRow(c, app.recent), Expanded(child: SongList(ids: app.recent, k: 'recent'))]),
             const DevPage(),
           ];
           return Scaffold(
