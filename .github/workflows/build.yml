@@ -52,6 +52,14 @@ jobs:
           print('CHECK service in manifest:', 'com.ryanheise.audioservice.AudioService' in open(m).read())
           for f in glob.glob('android/app/src/main/**/MainActivity.*', recursive=True):
               print('CHECK activity patched:', f, 'AudioServiceActivity' in open(f).read())
+          for g in ['android/app/build.gradle.kts', 'android/app/build.gradle']:
+              try:
+                  txt = open(g).read()
+              except FileNotFoundError:
+                  continue
+              txt2 = txt.replace('targetSdk = flutter.targetSdkVersion', 'targetSdk = 34').replace('targetSdkVersion flutter.targetSdkVersion', 'targetSdkVersion 34')
+              print('CHECK targetSdk patched:', g, txt2 != txt)
+              open(g, 'w').write(txt2)
           KTS = 'subprojects {\n    afterEvaluate {\n        extensions.findByName("android")?.withGroovyBuilder { "compileSdkVersion"(36) }\n    }\n}\n\n'
           GROOVY = 'subprojects {\n    afterEvaluate { p ->\n        if (p.hasProperty("android")) { p.android.compileSdkVersion 36 }\n    }\n}\n\n'
           for g, fix in [('android/build.gradle.kts', KTS), ('android/build.gradle', GROOVY)]:
@@ -76,6 +84,8 @@ jobs:
           AAPT=$(find "$ANDROID_HOME" "$ANDROID_SDK_ROOT" -name aapt2 2>/dev/null | head -1)
           echo "aapt2: $AAPT"
           APK=build/app/outputs/flutter-apk/app-release.apk
+          echo "=== sdk ==="
+          "$AAPT" dump badging "$APK" | grep -E "sdkVersion|targetSdkVersion" | head -4
           echo "=== permissions ==="
           "$AAPT" dump permissions "$APK" | head -30
           echo "=== services / receivers / activities ==="
