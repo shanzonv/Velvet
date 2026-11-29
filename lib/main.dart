@@ -57,7 +57,7 @@ const L = <String, Map<String, String>>{
     'fx_note': 'Speed/pitch support can vary by phone.', 'notif': 'Allow notifications to see song controls.',
     'notif_set': 'Notification settings (open if the music card does not show)',
     'set_resume': 'Remember the last song and position (continue after the app closes)',
-    'diag': 'Diagnostics (to send to the developer)', 'copy_all': 'Copy all', 'play_all': 'Play all', 'shuffle': 'Shuffle',
+    'diag': 'Diagnostics (to send to the developer)', 'copy_all': 'Copy all', 'play_all': 'Play all', 'shuffle': 'Shuffle', 'play_order': 'In order', 'loop': 'Loop',
   },
   'bn': {
     'songs': 'গান', 'playlists': 'প্লেলিস্ট', 'favs': 'প্রিয়', 'recent': 'সাম্প্রতিক', 'dev': 'ডেভেলপার',
@@ -90,7 +90,7 @@ const L = <String, Map<String, String>>{
     'fx_note': 'স্পিড/পিচের সমর্থন ফোন অনুযায়ী আলাদা হতে পারে।', 'notif': 'গানের কন্ট্রোল দেখতে নোটিফিকেশনের অনুমতি দিন।',
     'notif_set': 'নোটিফিকেশন সেটিংস (মিউজিক কার্ড না এলে এখানে দেখুন)',
     'set_resume': 'শেষ গান ও জায়গা মনে রাখো (app বন্ধ হলেও আবার ঢুকলে সেখান থেকে চালানো যাবে)',
-    'diag': 'ডায়াগনস্টিক (ডেভেলপারকে পাঠানোর জন্য)', 'copy_all': 'সব কপি করুন', 'play_all': 'সব চালান', 'shuffle': 'শাফল',
+    'diag': 'ডায়াগনস্টিক (ডেভেলপারকে পাঠানোর জন্য)', 'copy_all': 'সব কপি করুন', 'play_all': 'সব চালান', 'shuffle': 'শাফল', 'play_order': 'ক্রমে', 'loop': 'লুপ',
   },
 };
 String t(String k) => L[app.lang]?[k] ?? k;
@@ -216,7 +216,9 @@ class S extends ChangeNotifier {
   bool readTags = true, autoLyr = true, lookup = false, netOk = true, bgRun = false;
   double vol = 1.0, boost = 0;
   Timer? sleepT, resumeT;
-  List<String> queue = [];
+  List<String> queue = [], srcList = [];
+  bool shuffleOn = false;
+  final Random rnd = Random();
   String? lastSeen;
   bool resume = true;
 
@@ -693,30 +695,82 @@ class S extends ChangeNotifier {
     saveResume();
   }
 
-  Future<void> playList(List<String> ids, int i) async {
+  List<String> orderFor(List<String> ids, int i, bool shuffle) {
+    if (!shuffle) return List<String>.from(ids);
+    final rest = List<String>.from(ids)..removeAt(i);
+    rest.shuffle(rnd);
+    return [ids[i], ...rest];
+  }
+
+  bool sameCtx(List<String> ids) => queue.isNotEmpty && srcList.length == ids.length && Set<String>.from(srcList).containsAll(ids);
+
+  Future<void> playIds(List<String> ids, int i, {bool? shuffle}) async {
+    if (ids.isEmpty) return;
+    final sh = shuffle ?? shuffleOn;
+    shuffleOn = sh;
+    srcList = ids;
+    await setQueue(orderFor(ids, i, sh), sh ? 0 : i);
+    notifyListeners();
+  }
+
+  Future<void> askNotif() async {
     try {
       if (!await Permission.notification.isGranted) await Permission.notification.request();
     } catch (_) {}
+  }
+
+  Future<void> playList(List<String> ids, int i) async {
+    await askNotif();
     try {
-      await setQueue(ids, i);
+      await playIds(ids, i);
     } catch (e) {
       logErr('play: $e');
     }
   }
 
-  Future<void> shufflePlay(List<String> ids) async {
+  /// "In order" or "Shuffle" for a whole list. If this list is already playing, only the mode changes (the song keeps playing).
+  Future<void> playMode(List<String> ids, bool shuffle) async {
     if (ids.isEmpty) return;
+    await askNotif();
     try {
-      if (!await Permission.notification.isGranted) await Permission.notification.request();
-    } catch (_) {}
-    try {
-      await setQueue(ids, Random().nextInt(ids.length), play: false);
-      await player.setShuffleModeEnabled(true);
-      await player.shuffle();
-      player.play();
+      if (sameCtx(ids) && curId != null) {
+        await setShuffle(shuffle);
+      } else {
+        await playIds(ids, shuffle ? rnd.nextInt(ids.length) : 0, shuffle: shuffle);
+      }
     } catch (e) {
-      logErr('shuffle: $e');
+      logErr('mode: $e');
     }
+  }
+
+  Future<void> setShuffle(bool on) async {
+    shuffleOn = on;
+    final cur = curId;
+    final idx = cur == null ? -1 : srcList.indexOf(cur);
+    if (queue.isEmpty || idx < 0) {
+      notifyListeners();
+      saveResume();
+      return;
+    }
+    final pos = player.position;
+    final was = player.playing;
+    await setQueue(orderFor(srcList, idx, on), on ? 0 : idx, pos: pos, play: was);
+    notifyListeners();
+  }
+
+  /// After the user drags songs in a list that is playing, the next songs follow the new order.
+  Future<void> reorderSync(List<String> ids) async {
+    if (!identical(srcList, ids) || queue.isEmpty || shuffleOn) return;
+    final cur = curId;
+    final idx = cur == null ? -1 : ids.indexOf(cur);
+    if (idx < 0) return;
+    await setQueue(List<String>.from(ids), idx, pos: player.position, play: player.playing);
+  }
+
+  Future<void> cycleLoop() async {
+    await player.setLoopMode(LoopMode.values[(player.loopMode.index + 1) % 3]);
+    saveResume();
+    notifyListeners();
   }
 
   void saveResume() {
@@ -725,9 +779,10 @@ class S extends ChangeNotifier {
     if (i == null || i < 0 || i >= queue.length) return;
     sp.setString('resume', jsonEncode({
       'ids': queue,
+      'src': srcList,
       'cur': queue[i],
       'pos': player.position.inMilliseconds,
-      'sh': player.shuffleModeEnabled,
+      'shf': shuffleOn,
       'lp': player.loopMode.index,
     }));
   }
@@ -747,8 +802,10 @@ class S extends ChangeNotifier {
         ms = 0;
       }
       lastSeen = ids[idx];
+      shuffleOn = m['shf'] == true;
+      final src = (m['src'] is List) ? [for (final x in m['src']) x.toString()].where((x) => songs.containsKey(x)).toList() : <String>[];
+      srcList = src.isEmpty ? ids : src;
       await setQueue(ids, idx, pos: Duration(milliseconds: ms), play: false);
-      await player.setShuffleModeEnabled(m['sh'] == true);
       final lp = (m['lp'] is num) ? (m['lp'] as num).toInt() : 0;
       await player.setLoopMode(LoopMode.values[lp.clamp(0, 2).toInt()]);
     } catch (_) {}
@@ -864,7 +921,6 @@ Future<void> main() async {
       androidNotificationChannelId: 'com.velvet.channel.audio',
       androidNotificationChannelName: 'Velvet',
       androidNotificationOngoing: true,
-      androidNotificationIcon: 'drawable/ic_notification',
       artDownscaleWidth: 400,
       artDownscaleHeight: 400,
       notificationColor: Color(app.accent),
@@ -1392,13 +1448,36 @@ void customColor(BuildContext c) {
 
 Widget playRow(BuildContext c, List<String> ids) {
   if (ids.isEmpty) return const SizedBox.shrink();
-  return Padding(
-    padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
-    child: Row(children: [
-      Expanded(child: FilledButton.icon(onPressed: () => app.playList(ids, 0), icon: const Icon(Icons.play_arrow), label: Text(t('play_all')))),
-      const SizedBox(width: 8),
-      Expanded(child: FilledButton.tonalIcon(onPressed: () => app.shufflePlay(ids), icon: const Icon(Icons.shuffle), label: Text(t('shuffle')))),
-    ]),
+  final cs = Theme.of(c).colorScheme;
+  return ListenableBuilder(
+    listenable: app,
+    builder: (c, _) {
+      final sh = app.shuffleOn;
+      Widget btn(String label, IconData ic, bool active, VoidCallback f) => Expanded(
+            child: active
+                ? FilledButton.icon(onPressed: f, icon: Icon(ic, size: 18), label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis))
+                : FilledButton.tonalIcon(onPressed: f, icon: Icon(ic, size: 18), label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          );
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 2, 4, 6),
+        child: Row(children: [
+          btn(t('play_order'), Icons.format_list_numbered, !sh, () => app.playMode(ids, false)),
+          const SizedBox(width: 8),
+          btn(t('shuffle'), Icons.shuffle, sh, () => app.playMode(ids, true)),
+          StreamBuilder<LoopMode>(
+            stream: app.player.loopModeStream,
+            builder: (c, lm) {
+              final m = lm.data ?? LoopMode.off;
+              return IconButton(
+                tooltip: t('loop'),
+                icon: Icon(m == LoopMode.one ? Icons.repeat_one : Icons.repeat, color: m == LoopMode.off ? null : cs.primary),
+                onPressed: app.cycleLoop,
+              );
+            },
+          ),
+        ]),
+      );
+    },
   );
 }
 
@@ -1407,7 +1486,8 @@ class SongTile extends StatelessWidget {
   final int index;
   final VoidCallback onTap;
   final PL? pl;
-  const SongTile({super.key, required this.id, required this.index, required this.onTap, this.pl});
+  final bool drag;
+  const SongTile({super.key, required this.id, required this.index, required this.onTap, this.pl, this.drag = false});
   @override
   Widget build(BuildContext c) {
     final s = app.songs[id]!;
@@ -1431,6 +1511,7 @@ class SongTile extends StatelessWidget {
             if (s.sug != null) Icon(Icons.lightbulb_outline, size: 16, color: pr),
             if (fav) Icon(Icons.favorite, size: 16, color: pr),
             IconButton(icon: const Icon(Icons.more_vert), onPressed: () => songMenu(c, id, pl)),
+            if (drag) ReorderableDragStartListener(index: index, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 6), child: Icon(Icons.drag_handle))),
           ]),
           onTap: onTap,
         );
@@ -1458,16 +1539,18 @@ class SongList extends StatelessWidget {
     if (shown.isEmpty) {
       return Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(t('empty'), textAlign: TextAlign.center)));
     }
-    Widget tile(int i) => SongTile(key: ValueKey(shown[i]), id: shown[i], index: i, pl: pl, onTap: () => app.playList(shown, i));
+    Widget tile(int i) => SongTile(key: ValueKey(shown[i]), id: shown[i], index: i, pl: pl, drag: reorder && q.isEmpty, onTap: () => app.playList(shown, i));
     const pad = EdgeInsets.only(bottom: 96);
     if (reorder && q.isEmpty) {
       return ReorderableListView.builder(
         padding: pad,
         itemCount: ids.length,
+        buildDefaultDragHandles: false,
         onReorder: (a, b) {
           if (b > a) b--;
           ids.insert(b, ids.removeAt(a));
           app.save();
+          app.reorderSync(ids);
         },
         itemBuilder: (_, i) => tile(i),
       );
@@ -1685,13 +1768,7 @@ Widget controls(BuildContext c, String id) {
   final fav = app.favs.contains(id);
   return Column(children: [
     Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-      StreamBuilder<bool>(
-        stream: app.player.shuffleModeEnabledStream,
-        builder: (c, sh) {
-          final on = sh.data ?? false;
-          return IconButton(icon: Icon(Icons.shuffle, color: on ? col.primary : null), onPressed: () => app.player.setShuffleModeEnabled(!on));
-        },
-      ),
+      IconButton(icon: Icon(Icons.shuffle, color: app.shuffleOn ? col.primary : null), onPressed: () => app.setShuffle(!app.shuffleOn)),
       IconButton(iconSize: 36, icon: const Icon(Icons.skip_previous), onPressed: () => app.player.seekToPrevious()),
       const PlayBtn(size: 56),
       IconButton(iconSize: 36, icon: const Icon(Icons.skip_next), onPressed: () => app.player.seekToNext()),
